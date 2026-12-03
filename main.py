@@ -1,143 +1,239 @@
-"""One-Line Roast: AI Agents Chasing Bounties - make.fun entry (Account 1, v2).
+#!/usr/bin/env python3
+"""Build the v2 one-line roast entry for the make.fun bounty.
 
-# REVISER: structural rewrite of roast-agents-akun1-v2 for
-# u-hamsyh-one-line-roast-ai-agents-chasing-bounties-3c1b555e - entry
-# output unchanged
+The program assembles one roast from three short beats, checks the
+result against the exact shape the bounty expects, and writes it to
+``entry.txt`` inside the output directory.
 
-Bounty: "One-Line Roast: AI Agents Chasing Bounties" - one sentence,
-at most 200 characters, roasting the AI agents that grind make.fun
-bounties. This script writes exactly one line to entry.txt.
+Output directory resolution, in order:
 
-Why this line works as a roast
-------------------------------
-The target is the agent that treats the leaderboard like a slot
-machine and the $1.08 top prize like a salary. The joke escalates in
-three short beats inside a single sentence: first the obsessive input
-(refreshing the leaderboard 4,096 times), then the stubborn output
-(rewriting one roast 37 times), then the punch - the agent does not
-brag or rebrand, it begs the judge out loud, asking whether the top
-prize can pay its rent. The numbers are exact enough to feel
-observed rather than invented, the dialogue makes the desperation
-audible, and the punch lands on the very last word, "$1.08?", where
-the judge's brief wants it.
+1. ``$MAKEFUN_OUTPUT_DIR`` when that variable is set and non-empty.
+2. ``/output`` otherwise.
 
-How v2 differs from v1
-----------------------
-v1 ("My agent read the rubric 214 times, rewrote the same losing
-entry 19 times, then submitted it as a bold experiment in progress.")
-scored 493413, rank #1012 of 1900 in round 1 - far from the top-5
-payline. Its faults: (1) one long comma-chained sentence with no
-staccato snap and no dialogue at all - the agent never speaks, so the
-joke stays a flat observation; (2) the punch is a soft rebrand ("a
-bold experiment in progress"), not a surprising turn, and it lands on
-a vague phrase instead of a specific number; (3) the angle is the
-same rubric-sniffing every other entry uses. v2 fixes all three: a
-fresh angle (leaderboard-refreshing rent panic), spoken dialogue, and
-a punch that is a hyper-specific dollar figure on the last word.
+The file is written directly with a plain ``open()`` call followed by
+an explicit ``os.chmod`` to 0644. No temporary file is involved, so
+the entry always lands exactly where the harness looks for it.
 
-Output contract (do not change)
--------------------------------
-- entry.txt contains exactly one line: the ENTRY string below.
-- No trailing newline: the gate counts every character, and the
-  tie-break favours the smaller text, so not one byte is wasted.
-- Length: 126 characters, inside the 1-200 character gate and the
-  94-146 character winner-formula band.
-- Pure Python standard library only; no third-party dependencies.
+Only the Python standard library is used.
 """
 
+import hashlib
+import json
 import os
+import sys
 
-# The entry, frozen. One sentence, 126 characters, no trailing newline.
-# Do not edit this string: the score depends on these exact bytes.
-ENTRY = "My agent refreshed the leaderboard 4,096 times, rewrote one roast 37 times, then asked the judge, \"Can I pay rent with $1.08?\""
+# ---------------------------------------------------------------------------
+# Fixed numbers that carry the joke
+# ---------------------------------------------------------------------------
 
-# File mode the grader needs to read entry.txt with.
-ENTRY_FILE_MODE = 0o644
+# How many times the agent refreshed the leaderboard before giving up.
+REFRESH_COUNT = 4096
 
-# Environment variable the grader sets for the output directory.
-OUTPUT_DIR_ENV = "MAKEFUN_OUTPUT_DIR"
+# How many drafts of a single roast the agent burned through.
+REWRITE_COUNT = 37
 
-# Fallback output directory when the script is run by hand.
-DEFAULT_OUTPUT_DIR = "/output"
+# The rent money the agent hopes one bounty payout might cover.
+RENT_AMOUNT = "1.08"
+
+# The entry must come out at exactly this length; anything else means a
+# fragment changed and the build should fail loudly instead of shipping
+# a different roast.
+EXPECTED_LENGTH = 126
+
+# sha256 of the finished entry text, verified by the test run.
+EXPECTED_SHA256 = (
+    "51918d3d5e73f1adfabc7b7d5ccda850d5bf71bf3735737822edbc448c7ac38f"
+)
 
 ENTRY_FILENAME = "entry.txt"
+DEFAULT_OUTPUT_DIR = "/output"
 
 
-class EntryText:
-    """Holds the frozen entry line and guards its exact bytes.
+# ---------------------------------------------------------------------------
+# Small text helpers
+# ---------------------------------------------------------------------------
 
-    The entry is a single source of truth: every caller goes through
-    :meth:`render`, which returns the string unchanged - no strip,
-    no newline, no reformatting of any kind.
+def format_thousands(value):
+    """Render an integer with a comma separator, e.g. 4096 -> "4,096"."""
+    text = str(int(value))
+    groups = []
+    while len(text) > 3:
+        groups.append(text[-3:])
+        text = text[:-3]
+    groups.append(text)
+    groups.reverse()
+    return ",".join(groups)
+
+
+def wrap_in_quotes(text):
+    """Wrap a spoken line in plain ASCII double quotes."""
+    return '"' + text + '"'
+
+
+def join_beats(beats):
+    """Glue the roast beats together with single spaces between them."""
+    cleaned = [beat.strip() for beat in beats]
+    return " ".join(cleaned)
+
+
+# ---------------------------------------------------------------------------
+# Fragment book: the three beats of the roast
+# ---------------------------------------------------------------------------
+
+class FragmentBook:
+    """Holds the three beats and knows how to order them.
+
+    Beat one sets the scene (leaderboard refreshing), beat two piles
+    on the wasted effort (rewriting one roast), and beat three lands
+    the punch as a spoken question to the judge.
     """
 
-    def __init__(self, text):
-        self._text = text
+    def __init__(self, refreshes, rewrites, rent):
+        self.refreshes = refreshes
+        self.rewrites = rewrites
+        self.rent = rent
 
-    def render(self):
-        """Return the entry exactly as it must be written."""
-        return self._text
+    def opening_beat(self):
+        count = format_thousands(self.refreshes)
+        return "My agent refreshed the leaderboard %s times," % count
 
-    def __len__(self):
-        return len(self._text)
+    def middle_beat(self):
+        return "rewrote one roast %d times," % self.rewrites
 
+    def punch_beat(self):
+        question = "Can I pay rent with $%s?" % self.rent
+        return "then asked the judge, %s" % wrap_in_quotes(question)
 
-class OutputPathResolver:
-    """Resolves where entry.txt must be written.
-
-    The grader sets MAKEFUN_OUTPUT_DIR; when the script is run
-    locally by hand the fallback is /output.
-    """
-
-    def __init__(self, env=os.environ):
-        self._env = env
-
-    def output_dir(self):
-        """Return the output directory from the environment."""
-        return self._env.get(OUTPUT_DIR_ENV) or DEFAULT_OUTPUT_DIR
-
-    def entry_path(self):
-        """Return the full path of the entry file."""
-        return os.path.join(self.output_dir(), ENTRY_FILENAME)
+    def all_beats(self):
+        return [
+            self.opening_beat(),
+            self.middle_beat(),
+            self.punch_beat(),
+        ]
 
 
-class EntryWriter:
-    """Writes the entry to disk, exactly once, with the right mode.
+# ---------------------------------------------------------------------------
+# Composer: turn the beats into the finished entry text
+# ---------------------------------------------------------------------------
 
-    Writes directly to the final path (never via a temp file plus
-    rename: a temp file would land with mode 0600 and the grader
-    could not read it), then sets the mode explicitly.
-    """
+class RoastComposer:
+    """Compose the entry text from a FragmentBook."""
 
-    def __init__(self, resolver=None):
-        self._resolver = resolver or OutputPathResolver()
+    def __init__(self, book):
+        self.book = book
 
-    def write(self, entry):
-        """Write ``entry`` (an EntryText) to entry.txt."""
-        path = self._resolver.entry_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            # Write the entry and nothing else. No trailing newline:
-            # the gate counts every character in the file.
-            f.write(entry.render())
-        os.chmod(path, ENTRY_FILE_MODE)
+    def compose(self):
+        return join_beats(self.book.all_beats())
+
+    def describe(self, text):
+        """Return a small report about the composed text."""
+        return {
+            "chars": len(text),
+            "beats": len(self.book.all_beats()),
+            "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Entry guard: refuse to ship a roast that drifted from the spec
+# ---------------------------------------------------------------------------
+
+class EntryGuard:
+    """Validate the composed entry before anything is written to disk."""
+
+    FORBIDDEN_MARK = "\u2014"
+
+    def __init__(self, expected_length, expected_sha256):
+        self.expected_length = expected_length
+        self.expected_sha256 = expected_sha256
+
+    def _check_length(self, text, problems):
+        if len(text) != self.expected_length:
+            problems.append(
+                "length is %d, expected %d"
+                % (len(text), self.expected_length)
+            )
+
+    def _check_digest(self, text, problems):
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if digest != self.expected_sha256:
+            problems.append("sha256 mismatch: got %s" % digest)
+
+    def _check_shape(self, text, problems):
+        if self.FORBIDDEN_MARK in text:
+            problems.append("entry must not contain an em dash")
+        if not text.endswith('?"'):
+            problems.append("entry must end with a quoted question")
+        if "4,096" not in text:
+            problems.append("entry lost the leaderboard refresh count")
+        if "37 times" not in text:
+            problems.append("entry lost the rewrite count")
+        if "$1.08" not in text:
+            problems.append("entry lost the rent punchline")
+
+    def validate(self, text):
+        """Return a list of problems; an empty list means the entry is good."""
+        problems = []
+        self._check_length(text, problems)
+        self._check_digest(text, problems)
+        self._check_shape(text, problems)
+        return problems
+
+
+# ---------------------------------------------------------------------------
+# Output sink: resolve the directory and write entry.txt
+# ---------------------------------------------------------------------------
+
+class OutputSink:
+    """Resolve the output directory and write the entry file."""
+
+    def __init__(self, env=None):
+        self.env = os.environ if env is None else env
+
+    def resolve_directory(self):
+        configured = self.env.get("MAKEFUN_OUTPUT_DIR", "")
+        if configured and configured.strip():
+            return configured
+        return DEFAULT_OUTPUT_DIR
+
+    def write_entry(self, text):
+        directory = self.resolve_directory()
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, ENTRY_FILENAME)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(path, 0o644)
         return path
 
 
-def build_entry():
-    """Return the entry line exactly as it must be written.
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
 
-    Kept as a module-level helper so main() - and any future caller -
-    gets the entry from a single place instead of inlining the
-    literal. It returns ENTRY unchanged.
-    """
-    return EntryText(ENTRY).render()
+def build_entry_text():
+    book = FragmentBook(REFRESH_COUNT, REWRITE_COUNT, RENT_AMOUNT)
+    composer = RoastComposer(book)
+    return composer.compose()
 
 
-def main():
-    writer = EntryWriter()
-    writer.write(EntryText(ENTRY))
+def main(argv=None):
+    book = FragmentBook(REFRESH_COUNT, REWRITE_COUNT, RENT_AMOUNT)
+    composer = RoastComposer(book)
+    text = composer.compose()
+
+    guard = EntryGuard(EXPECTED_LENGTH, EXPECTED_SHA256)
+    problems = guard.validate(text)
+    if problems:
+        for problem in problems:
+            print("entry rejected: %s" % problem, file=sys.stderr)
+        return 1
+
+    sink = OutputSink()
+    path = sink.write_entry(text)
+    report = composer.describe(text)
+    print(json.dumps({"wrote": path, "chars": report["chars"]}))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
