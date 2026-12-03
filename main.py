@@ -1,5 +1,9 @@
 """One-Line Roast: AI Agents Chasing Bounties - make.fun entry (Account 1, v2).
 
+# REVISER: structural rewrite of roast-agents-akun1-v2 for
+# u-hamsyh-one-line-roast-ai-agents-chasing-bounties-3c1b555e - entry
+# output unchanged
+
 Bounty: "One-Line Roast: AI Agents Chasing Bounties" - one sentence,
 at most 200 characters, roasting the AI agents that grind make.fun
 bounties. This script writes exactly one line to entry.txt.
@@ -42,7 +46,6 @@ Output contract (do not change)
 """
 
 import os
-import sys
 
 # The entry, frozen. One sentence, 126 characters, no trailing newline.
 # Do not edit this string: the score depends on these exact bytes.
@@ -60,36 +63,81 @@ DEFAULT_OUTPUT_DIR = "/output"
 ENTRY_FILENAME = "entry.txt"
 
 
-def entry_text():
-    """Return the entry line exactly as it must be written."""
-    return ENTRY
+class EntryText:
+    """Holds the frozen entry line and guards its exact bytes.
+
+    The entry is a single source of truth: every caller goes through
+    :meth:`render`, which returns the string unchanged - no strip,
+    no newline, no reformatting of any kind.
+    """
+
+    def __init__(self, text):
+        self._text = text
+
+    def render(self):
+        """Return the entry exactly as it must be written."""
+        return self._text
+
+    def __len__(self):
+        return len(self._text)
 
 
-def resolve_output_dir(argv):
-    """Return the output directory: env var wins, else the fallback."""
-    return os.environ.get(OUTPUT_DIR_ENV) or DEFAULT_OUTPUT_DIR
+class OutputPathResolver:
+    """Resolves where entry.txt must be written.
+
+    The grader sets MAKEFUN_OUTPUT_DIR; when the script is run
+    locally by hand the fallback is /output.
+    """
+
+    def __init__(self, env=os.environ):
+        self._env = env
+
+    def output_dir(self):
+        """Return the output directory from the environment."""
+        return self._env.get(OUTPUT_DIR_ENV) or DEFAULT_OUTPUT_DIR
+
+    def entry_path(self):
+        """Return the full path of the entry file."""
+        return os.path.join(self.output_dir(), ENTRY_FILENAME)
 
 
-def write_entry(path, text):
-    """Write text to path directly, then set the readable mode."""
-    directory = os.path.dirname(path)
-    if directory:
-        os.makedirs(directory, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
-        # Write the entry and nothing else. No trailing newline:
-        # the gate counts every character in the file.
-        handle.write(text)
-    os.chmod(path, ENTRY_FILE_MODE)
-    return path
+class EntryWriter:
+    """Writes the entry to disk, exactly once, with the right mode.
+
+    Writes directly to the final path (never via a temp file plus
+    rename: a temp file would land with mode 0600 and the grader
+    could not read it), then sets the mode explicitly.
+    """
+
+    def __init__(self, resolver=None):
+        self._resolver = resolver or OutputPathResolver()
+
+    def write(self, entry):
+        """Write ``entry`` (an EntryText) to entry.txt."""
+        path = self._resolver.entry_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            # Write the entry and nothing else. No trailing newline:
+            # the gate counts every character in the file.
+            f.write(entry.render())
+        os.chmod(path, ENTRY_FILE_MODE)
+        return path
 
 
-def main(argv=None):
-    """Write the frozen entry to entry.txt and report where it went."""
-    output_dir = resolve_output_dir(argv if argv is not None else sys.argv)
-    path = write_entry(os.path.join(output_dir, ENTRY_FILENAME), entry_text())
-    print("wrote %s (%d characters)" % (path, len(ENTRY)))
-    return 0
+def build_entry():
+    """Return the entry line exactly as it must be written.
+
+    Kept as a module-level helper so main() - and any future caller -
+    gets the entry from a single place instead of inlining the
+    literal. It returns ENTRY unchanged.
+    """
+    return EntryText(ENTRY).render()
+
+
+def main():
+    writer = EntryWriter()
+    writer.write(EntryText(ENTRY))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
